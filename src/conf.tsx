@@ -3,7 +3,7 @@ import { EnvVarDefinition } from '@snstac/cockpit-shared';
 // Configuration schema for /etc/default/aprscot (APRSCOT: APRS to TAK Gateway).
 // Two input transports: a local KISS TNC (e.g. Dire Wolf, over-the-air RF) when
 // KISS_HOST is set, otherwise the APRS-IS internet feed. Output is CoT to COT_URL.
-export const CONF_PARAMS: Record<string, EnvVarDefinition> = {
+const definitions = {
 
     COT_URL: {
         type: 'url',
@@ -34,18 +34,18 @@ export const CONF_PARAMS: Record<string, EnvVarDefinition> = {
 
     APRSIS_CALLSIGN: {
         type: 'string',
-        description: '(APRS-IS) Login callsign',
+        description: '(APRS-IS) Login callsign, up to six letters or digits plus optional SSID (0-15)',
         defaultValue: 'SUNSET',
-        validation: /^[A-Za-z0-9-]{1,9}$/,
+        validation: /^[A-Za-z0-9]{1,6}(?:-(?:[0-9]|1[0-5]))?$/,
         requiresQuoting: false,
         required: false,
     },
 
     APRSIS_PASSCODE: {
         type: 'string',
-        description: '(APRS-IS) Passcode ("password"); -1 for receive-only',
+        description: '(APRS-IS) Passcode (0-32767); -1 for receive-only',
         defaultValue: '-1',
-        validation: /^-?\d+$/,
+        validation: /^(?:-1|\d{1,5})$/,
         requiresQuoting: false,
         required: false,
     },
@@ -54,16 +54,16 @@ export const CONF_PARAMS: Record<string, EnvVarDefinition> = {
         type: 'string',
         description: '(APRS-IS) Server-side filter, e.g. m/50 (see aprs-is.net javAPRSFilter)',
         defaultValue: 'm/50',
-        validation: /^.*$/,
+        validation: /^[ -~]{0,512}$/,
         requiresQuoting: false,
         required: false,
     },
 
     APRSIS_HOST: {
         type: 'string',
-        description: '(APRS-IS) Server hostname',
+        description: '(APRS-IS) Server hostname or IPv4 address, without port',
         defaultValue: 'rotate.aprs.net',
-        validation: /^[\w.-]+$/,
+        validation: /^[A-Za-z0-9.-]{1,253}$/,
         requiresQuoting: false,
         required: false,
     },
@@ -149,6 +149,13 @@ export const CONF_PARAMS: Record<string, EnvVarDefinition> = {
         required: false,
     },
 
+    PYTAK_TLS_CLIENT_PASSWORD: {
+        type: 'string',
+        description: '(TLS) Password for an encrypted client private key',
+        defaultValue: '',
+        required: false,
+    },
+
     DEBUG: {
         type: 'boolean',
         description: 'Enable debug-level logging',
@@ -156,4 +163,8 @@ export const CONF_PARAMS: Record<string, EnvVarDefinition> = {
         validation: /^(true|false|0|1)?$/i,
         required: false,
     },
-};
+} satisfies Record<string, EnvVarDefinition>;
+
+export type ConfigKey = keyof typeof definitions;
+export const CONF_PARAMS: Record<ConfigKey, EnvVarDefinition> = definitions;
+export const configKeys = Object.keys(CONF_PARAMS) as ConfigKey[];

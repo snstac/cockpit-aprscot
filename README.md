@@ -12,6 +12,36 @@ no SSH required.
 
 Install the `.deb` from the GitHub Releases page, or `make install` compiles and installs the package in `/usr/local/share/cockpit/`.
 
+## Editing configuration and installing TLS files
+
+The editor updates the last assignment for each changed setting in
+`/etc/default/aprscot`. Use one assignment per line. Malformed quotes and
+continuations block saving rather than risk rewriting another setting. If
+someone else edits the file, copy any unsaved work before discarding edits
+and reloading. A failed restart does not undo a successful save.
+
+Upload separate PEM files (ASCII, up to 1 MiB each). For the first client
+installation, select both the certificate and private key. A later rotation
+can use an existing matching file in `/etc/aprscot/tls`. A CA bundle can be
+installed independently. For encrypted PKCS#8 keys, enter
+`PYTAK_TLS_CLIENT_PASSWORD` first. Saving stores credentials in the environment
+file, not an encrypted secret store. Restrict access to this file.
+
+The host needs Python 3 with SSL support and the `aprscot` group. The installer
+checks certificate parsing and key matching, not trust or expiration. It stages
+files privately and installs them as `root:aprscot` (0640). Installation
+replaces files immediately, not when you save the configuration. Save to persist
+their paths and restart to apply them.
+
+## Offline checks
+
+With Node.js 22.12 or newer, run `npm ci` and `npm run cockpit-lib` once to
+retrieve pinned inputs. Then run `npm test -- --coverage`, `npm run typecheck`,
+`npm run eslint -- --max-warnings 0`, `npm run stylelint -- --max-warnings 0`
+and `NODE_ENV=production npm run build`. Vitest mocks Cockpit and runs the host
+installer tests with Python 3 and the OpenSSL CLI using temporary directories.
+No live service, administrator privileges or network are needed for the tests.
+
 ## The snstac TAK sensor ecosystem
 
 Different sensor, same workflow — pick the gateway for your application; most have a

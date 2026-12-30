@@ -12,6 +12,7 @@ type SuperuserMode = 'require' | 'try' | null | undefined;
 type Callback = (...args: unknown[]) => void;
 
 export interface FakeProcess extends Promise<string> {
+    input(data: string): FakeProcess;
     stream(cb: (data: string) => void): FakeProcess;
     done(cb: Callback): FakeProcess;
     fail(cb: Callback): FakeProcess;
@@ -23,6 +24,7 @@ export type SpawnResult = string | Error | 'pending';
 export type SpawnHandler = (args: string[], options?: { superuser?: SuperuserMode }) => SpawnResult;
 
 export interface SpawnCall {
+    stdin?: string;
     args: string[];
     options?: { superuser?: SuperuserMode; err?: string };
     /** Push data to stream() callbacks of this process. */
@@ -42,6 +44,10 @@ interface FileWatcher {
 
 const state = {
     files: new Map<string, string>(),
+    tags: new Map<string, string>(),
+    replaces: [] as Array<{ path: string; tag?: string }>,
+    revision: 0,
+    afterReplace: null as (() => void) | null,
     readErrors: new Map<string, Error>(),
     replaceErrors: new Map<string, Error>(),
     watchers: [] as FileWatcher[],
@@ -49,6 +55,9 @@ const state = {
     spawnCalls: [] as SpawnCall[],
     dbusProperties: {} as Record<string, unknown>,
     dbusError: null as Error | null,
+    dbusCalls: 0,
+    dbusClosed: 0,
+    dbusPending: null as Promise<unknown[]> | null,
 };
 
 function makeProcess(args: string[], options?: SpawnCall['options']): FakeProcess {
@@ -81,6 +90,7 @@ function makeProcess(args: string[], options?: SpawnCall['options']): FakeProces
     state.spawnCalls.push(call);
 
     const proc = promise as FakeProcess;
+    proc.input = data => { call.stdin = data; return proc };
     proc.stream = cb => { streamCbs.push(cb); return proc };
     proc.done = cb => { doneCbs.push(cb); return proc };
     proc.fail = cb => { failCbs.push(cb); return proc };
@@ -94,10 +104,20 @@ function makeProcess(args: string[], options?: SpawnCall['options']): FakeProces
     return proc;
 }
 
+function tagOf(path: string) {
+    return state.files.has(path) ? state.tags.get(path) ?? 'original' : '-';
+}
+
+function notify(w: FileWatcher) {
+    const error = state.readErrors.get(w.path);
+    if (error) w.cb(null, null, error);
+    else w.cb(state.files.get(w.path) ?? null, tagOf(w.path));
+}
+
 function notifyWatchers(path: string): void {
     for (const w of state.watchers) {
         if (!w.removed && w.path === path)
-            w.cb(state.files.get(path) ?? null);
+            notify(w);
     }
 }
 
@@ -106,24 +126,23 @@ const cockpit = {
 
     file(path: string) {
         return {
-            async read(): Promise<string> {
-                const err = state.readErrors.get(path);
-                if (err)
-                    throw err;
-                return state.files.get(path) ?? '';
-            },
-            async replace(content: string | null): Promise<void> {
+            async replace(content: string, tag: string): Promise<string> {
+                state.replaces.push({ path, tag });
+                if (tag !== tagOf(path))
+                    throw Object.assign(new Error('stale file'), { problem: 'change-conflict' });
                 const err = state.replaceErrors.get(path);
                 if (err)
                     throw err;
-                if (content === null)
-                    state.files.delete(path);
-                else
-                    state.files.set(path, content);
+                state.files.set(path, content);
+                state.tags.set(path, String(++state.revision));
+                const saved = tagOf(path);
+                state.afterReplace?.();
+                return saved;
             },
             watch(cb: Callback) {
                 const w: FileWatcher = { path, cb, removed: false };
                 state.watchers.push(w);
+                notify(w);
                 return { remove: () => { w.removed = true } };
             },
         };
@@ -135,13 +154,14 @@ const cockpit = {
 
     dbus() {
         return {
-            async call(_path: string, _iface: string, _method: string, callArgs?: unknown[]): Promise<unknown[]> {
+            async call(_path: string, _iface: string, method: string): Promise<unknown[]> {
+                state.dbusCalls++;
+                if (method !== 'GetAll') throw new Error('Unexpected method');
                 if (state.dbusError)
                     throw state.dbusError;
-                const prop = String((callArgs ?? [])[1]);
-                return [{ v: state.dbusProperties[prop] }];
+                return state.dbusPending ?? [Object.fromEntries(Object.entries(state.dbusProperties).map(([key, v]) => [key, { v }]))];
             },
-            close: () => {},
+            close: () => { state.dbusClosed++ },
         };
     },
 };
@@ -151,6 +171,12 @@ export const mock = {
     state,
     reset(): void {
         state.files.clear();
+        state.tags.clear();
+        state.replaces = [];
+        state.revision = 0;
+        state.afterReplace = null;
+        state.dbusCalls = state.dbusClosed = 0;
+        state.dbusPending = null;
         state.readErrors.clear();
         state.replaceErrors.clear();
         state.watchers = [];
@@ -167,6 +193,7 @@ export const mock = {
     /** Write a file as if changed outside the page, and fire its watchers. */
     externalWrite(path: string, content: string): void {
         state.files.set(path, content);
+        state.tags.set(path, String(++state.revision));
         notifyWatchers(path);
     },
     activeWatchers(path: string): number {
