@@ -9,6 +9,19 @@
     margin-top: 1rem;
 }
 
+.aprscot-service-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin-block: 1rem;
+}
+
+.aprscot-upload {
+    display: grid;
+    gap: 0.25rem;
+    margin-block: 1rem;
+}
+
 /*
  * Configuration form: one bounded column so the parameter list scrolls but Validate & Save
  * always stays visible below it (flex scroll region + fixed footer).

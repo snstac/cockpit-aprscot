@@ -201,9 +201,10 @@ $(NODE_MODULES_STAMP): package.json $(PACKAGE_LOCK)
 # Fast checks for CI: unit tests, linters, bundle, .deb
 .PHONY: ci
 ci: $(NODE_MODULES_STAMP) $(COCKPIT_REPO_STAMP) $(DIST_TEST)
-	npm run test
-	npm run eslint
-	npm run stylelint
+	NODE_ENV=test npm run test
+	npm run typecheck
+	npm run eslint -- --max-warnings 0
+	npm run stylelint -- --max-warnings 0
 	$(MAKE) deb
 
 deb: $(DIST_TEST)

@@ -3,9 +3,8 @@
  * Copyright Sensors & Signals LLC https://www.snstac.com/
  */
 
-import { act } from 'react';
 import { afterEach, expect, test } from 'vitest';
-import { waitFor } from '@testing-library/react';
+import { act, waitFor } from '@testing-library/react';
 
 import { mock } from './__mocks__/cockpit';
 // Registers the DOMContentLoaded handler; nothing renders until it fires.

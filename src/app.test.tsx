@@ -11,6 +11,8 @@ import { mock } from './__mocks__/cockpit';
 import { Application } from './app';
 
 const CONFIG_FILE = '/etc/default/aprscot';
+const certPem = '-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n';
+const keyPem = '-----BEGIN PRIVATE KEY-----\nAQID\n-----END PRIVATE KEY-----\n';
 
 function renderApp() {
     return render(<Application />);
@@ -35,6 +37,21 @@ afterEach(() => {
 });
 
 describe('TLS upload', () => {
+    test('a failed match never updates paths or marks the config dirty', async () => {
+        await loaded('PYTAK_TLS_CLIENT_CERT=/existing.pem\n');
+        mock.state.spawnHandler = () => new Error('Check the matching key');
+        fireEvent.click(screen.getByRole('button', { name: 'Expand TLS upload' }));
+        const key = document.querySelector<HTMLInputElement>('input[name="tls-key"]')!;
+        fireEvent.change(key, { target: { files: [new File([keyPem], 'client.key')] } });
+        fireEvent.submit(key.form!);
+        expect(await screen.findByText(/TLS install failed: Check the matching key/)).toBeTruthy();
+        expect(input('PYTAK_TLS_CLIENT_CERT').value).toBe('/existing.pem');
+        expect(input('PYTAK_TLS_CLIENT_KEY').value).toBe('');
+        expect(screen.queryByText(/unsaved changes/)).toBeNull();
+        expect(mock.state.replaces).toEqual([]);
+        fireEvent.click(screen.getByRole('button', { name: 'Collapse TLS upload' }));
+    });
+
     test('persists an uploaded CA bundle path to the config file', async () => {
         mock.state.files.set(CONFIG_FILE, 'COT_URL=tls://tak.example:8089\n');
         renderApp();
@@ -44,11 +61,11 @@ describe('TLS upload', () => {
         const tlsCard = screen.getByTestId('aprscot-tls-card');
         const caInput = tlsCard.querySelector('input[name="tls-ca"]') as HTMLInputElement;
         fireEvent.change(caInput, {
-            target: { files: [new File(['-----BEGIN CERTIFICATE-----\n'], 'ca.pem', { type: 'text/plain' })] },
+            target: { files: [new File([certPem], 'ca.pem', { type: 'text/plain' })] },
         });
         fireEvent.submit(caInput.form!);
-        await waitFor(() => expect(mock.state.files.get('/etc/aprscot/tls/ca.crt')).toBeDefined());
         await waitFor(() => expect(screen.getByText(/unsaved changes/)).toBeTruthy());
+        expect(JSON.parse(mock.callsFor('/usr/bin/python3')[0].stdin!)).toEqual({ ca: certPem });
 
         await save();
 
@@ -196,7 +213,8 @@ describe('loading the configuration file', () => {
         mock.externalWrite(CONFIG_FILE, '');
         await new Promise(resolve => setTimeout(resolve, 20));
 
-        expect(screen.queryByText(/Failed to read configuration file/)).toBeNull();
+        expect(screen.getByText(/Failed to read configuration file: gone/)).toBeTruthy();
+        expect((screen.getByRole('button', { name: 'Validate & Save' }) as HTMLButtonElement).disabled).toBe(true);
         expect(input('APRSIS_CALLSIGN').value).toBe('EDITED');
     });
 
@@ -253,6 +271,79 @@ describe('validation', () => {
 });
 
 describe('saving', () => {
+    test('a newer watch notification before the replace reply blocks restart and requires reload', async () => {
+        await loaded('DEBUG=true\n');
+        mock.state.afterReplace = () => mock.externalWrite(CONFIG_FILE, 'DEBUG=false\n');
+        fireEvent.click(document.getElementById('aprscot-save-restart')!);
+        fireEvent.click(screen.getByRole('button', { name: 'Validate & Save' }));
+        expect(await screen.findByText(/current revision could not be verified/)).toBeTruthy();
+        expect(mock.callsFor('systemctl')).toHaveLength(0);
+        expect(written()).toBe('DEBUG=false\n');
+    });
+
+    test('a delayed watch event for our own revision does not block new edits', async () => {
+        await loaded('DEBUG=true\n');
+        await save();
+        fireEvent.change(input('APRSIS_PORT'), { target: { value: '1234' } });
+        mock.state.watchers[0].cb(written(), '1');
+        await save();
+        expect(written()).toContain('APRSIS_PORT=1234');
+    });
+
+    test('failed reads block even a direct form submit; reload retries without replacing the file', async () => {
+        mock.state.readErrors.set(CONFIG_FILE, new Error('denied'));
+        await loaded('DEBUG=1\nTAK_PROTO=\n');
+        const button = screen.getByRole('button', { name: 'Validate & Save' }) as HTMLButtonElement;
+        expect(button.disabled).toBe(true);
+        fireEvent.submit(button.form!);
+        fireEvent.click(screen.getByRole('button', { name: 'Expand TLS upload' }));
+        fireEvent.submit(document.querySelector('input[name="tls-ca"]')!.closest('form')!);
+        expect(mock.callsFor('/usr/bin/python3')).toEqual([]);
+        expect(mock.state.replaces).toEqual([]);
+        mock.state.readErrors.clear();
+        fireEvent.click(screen.getByRole('button', { name: 'Reload configuration' }));
+        expect(input('DEBUG').value).toBe('1');
+        expect(input('TAK_PROTO').value).toBe('');
+        expect(button.disabled).toBe(false);
+    });
+
+    test('uses the missing-file sentinel only on first creation, then the returned tag', async () => {
+        renderApp();
+        await save();
+        fireEvent.change(input('APRSIS_PORT'), { target: { value: '10152' } });
+        await save();
+        expect(mock.state.replaces.map(call => call.tag)).toEqual(['-', '1']);
+        expect(written()).toContain('APRSIS_PORT=10152');
+    });
+
+    test('a writer racing the watch wins; stale edits are retained and restart is suppressed', async () => {
+        await loaded('APRSIS_PORT=1234\n');
+        fireEvent.change(input('APRSIS_PORT'), { target: { value: '5678' } });
+        fireEvent.click(document.getElementById('aprscot-save-restart')!);
+        mock.state.tags.set(CONFIG_FILE, 'external');
+        mock.state.files.set(CONFIG_FILE, 'APRSIS_PORT=4321\n');
+        fireEvent.click(screen.getByRole('button', { name: 'Validate & Save' }));
+        expect(await screen.findByText(/Failed to update configuration file: Configuration changed/)).toBeTruthy();
+        expect(input('APRSIS_PORT').value).toBe('5678');
+        expect(written()).toBe('APRSIS_PORT=4321\n');
+        expect(mock.callsFor('systemctl')).toHaveLength(0);
+        fireEvent.click(screen.getByRole('button', { name: 'Discard edits and reload' }));
+        expect(input('APRSIS_PORT').value).toBe('4321');
+    });
+
+    test('redacts both secrets before and after saving without changing their disk representation', async () => {
+        const original = 'APRSIS_PASSCODE=12345\r\nexport PYTAK_TLS_CLIENT_PASSWORD="hidden # text"\r\n';
+        await loaded(original);
+        fireEvent.click(screen.getByRole('button', { name: 'Expand advanced' }));
+        const preview = screen.getByText(/Raw Configuration File Contents/).nextElementSibling!;
+        expect(preview.textContent).not.toMatch(/12345|hidden/);
+        expect(input('APRSIS_PASSCODE').type).toBe('password');
+        expect(input('PYTAK_TLS_CLIENT_PASSWORD').type).toBe('password');
+        await save();
+        expect(written().startsWith(original)).toBe(true);
+        expect(preview.textContent).not.toMatch(/12345|hidden/);
+    });
+
     test('rewrites known keys in place, preserves comments and unknown lines, and appends new keys', async () => {
         await loaded([
             '# managed by hand',
@@ -380,14 +471,14 @@ describe('TLS paths', () => {
         const card = screen.getByTestId('aprscot-tls-card');
         const cert = card.querySelector('input[name="tls-cert"]') as HTMLInputElement;
         const key = card.querySelector('input[name="tls-key"]') as HTMLInputElement;
-        fireEvent.change(cert, { target: { files: [new File(['CERT'], 'c.pem')] } });
-        fireEvent.change(key, { target: { files: [new File(['KEY'], 'k.pem')] } });
+        fireEvent.change(cert, { target: { files: [new File([certPem], 'c.pem')] } });
+        fireEvent.change(key, { target: { files: [new File([keyPem], 'k.pem')] } });
         fireEvent.submit(cert.form!);
 
         await waitFor(() => expect(input('PYTAK_TLS_CLIENT_CERT').value).toBe('/etc/aprscot/tls/client.crt'));
         expect(input('PYTAK_TLS_CLIENT_KEY').value).toBe('/etc/aprscot/tls/client.key');
         expect(input('PYTAK_TLS_CLIENT_CAFILE').value).toBe('');
-        expect(mock.state.files.get('/etc/aprscot/tls/client.crt')).toBe('CERT');
+        expect(JSON.parse(mock.callsFor('/usr/bin/python3')[0].stdin!)).toEqual({ cert: certPem, key: keyPem, password: '' });
 
         await save();
 
@@ -433,6 +524,39 @@ describe('cards', () => {
 });
 
 describe('status output', () => {
+    test('shows D-Bus errors, disables controls, then recovers on the next poll', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        mock.state.dbusError = new Error('Access denied on system bus');
+        renderApp();
+        expect(await screen.findByText(/Cannot read service status: Access denied on system bus/)).toBeTruthy();
+        const start = screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement;
+        expect(start.disabled).toBe(true);
+        mock.state.dbusError = null;
+        vi.advanceTimersByTime(4000);
+        await waitFor(() => expect(start.disabled).toBe(false));
+        expect(mock.state.dbusClosed).toBe(2);
+        fireEvent.click(start);
+        expect(await screen.findByText('Completed: Start')).toBeTruthy();
+        await waitFor(() => expect(start.disabled).toBe(false));
+        mock.state.spawnHandler = () => new Error('Authorization failed');
+        fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+        expect(await screen.findByText('Stop failed: Authorization failed')).toBeTruthy();
+    });
+
+    test('pending status requests do not overlap and are closed on unmount', () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        mock.state.dbusPending = new Promise(() => {});
+        mock.state.spawnHandler = () => 'pending';
+        const view = renderApp();
+        fireEvent.click(screen.getByRole('button', { name: 'Expand debug' }));
+        vi.advanceTimersByTime(16000);
+        expect(mock.state.dbusCalls).toBe(1);
+        expect(mock.callsFor('systemctl')).toHaveLength(1);
+        view.unmount();
+        expect(mock.state.dbusClosed).toBe(1);
+        expect(mock.callsFor('systemctl')[0].closed).toBe(true);
+    });
+
     test('shows systemctl status and polls it every 4 seconds until unmounted', async () => {
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
         onSpawn(() => '');
@@ -457,7 +581,7 @@ describe('status output', () => {
         renderApp();
         fireEvent.click(screen.getByRole('button', { name: 'Expand debug' }));
 
-        expect(await screen.findByText('Failed to get status output.')).toBeTruthy();
+        expect(await screen.findByText('Failed to get status output: exit 3')).toBeTruthy();
     });
 
     test('ignores a status result that arrives after unmount', async () => {
@@ -475,6 +599,22 @@ describe('status output', () => {
 });
 
 describe('service logs', () => {
+    test.each(['done', 'fail'])('late %s and data after Stop cannot clobber a new stream', async event => {
+        onSpawn(() => 'pending');
+        openDebug();
+        fireEvent.click(screen.getByRole('button', { name: 'Follow Logs' }));
+        const old = mock.callsFor('journalctl')[0];
+        fireEvent.click(screen.getByRole('button', { name: 'Stop Following' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Follow Logs' }));
+        old.emit('stale');
+        if (event === 'done') old.finish();
+        else old.error(new Error('cancelled'));
+        mock.callsFor('journalctl')[1].emit('current');
+        await waitFor(() => expect(logsPre()).toBe('current'));
+        fireEvent.click(screen.getByRole('button', { name: 'Stop Following' }));
+        expect(mock.callsFor('journalctl')[1].closed).toBe(true);
+    });
+
     function openDebug() {
         renderApp();
         fireEvent.click(screen.getByRole('button', { name: 'Expand debug' }));
@@ -506,7 +646,7 @@ describe('service logs', () => {
         onSpawn(args => (args[0] === 'journalctl' ? new Error('denied') : ''));
         openDebug();
         fireEvent.click(screen.getByRole('button', { name: 'Show Logs' }));
-        await waitFor(() => expect(logsPre()).toBe('Failed to retrieve service logs.'));
+        await waitFor(() => expect(logsPre()).toBe('Failed to retrieve service logs: denied'));
     });
 
     test('Follow Logs streams output; Stop Following closes the process', async () => {
@@ -550,7 +690,7 @@ describe('service logs', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Follow Logs' }));
         mock.callsFor('journalctl')[0].error(new Error('journal gone'));
 
-        await waitFor(() => expect(logsPre()).toBe('Failed to follow logs.'));
+        await waitFor(() => expect(logsPre()).toBe('Failed to follow logs: journal gone'));
         fireEvent.click(screen.getByRole('button', { name: 'Follow Logs' }));
         expect(mock.callsFor('journalctl')).toHaveLength(2);
     });

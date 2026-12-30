@@ -4,9 +4,9 @@
 
 import { describe, expect, test } from 'vitest';
 
-import { CONF_PARAMS } from './conf';
+import { CONF_PARAMS, type ConfigKey } from './conf';
 
-function accepts(key: string, value: string): boolean {
+function accepts(key: ConfigKey, value: string): boolean {
     const def = CONF_PARAMS[key];
     if (def.validation && !def.validation.test(value))
         return false;
@@ -25,7 +25,7 @@ describe('CONF_PARAMS schema', () => {
         // Empty defaults are allowed for optional fields (the UI skips validation for them).
         if (def.defaultValue === '' && def.required !== true)
             return;
-        expect(accepts(key, def.defaultValue)).toBe(true);
+        expect(accepts(key as ConfigKey, def.defaultValue)).toBe(true);
     });
 
     test.each(Object.entries(CONF_PARAMS))('%s has a description and consistent type metadata', (_key, def) => {
@@ -45,13 +45,13 @@ describe('CONF_PARAMS schema', () => {
     });
 
     test('covers every path the TLS upload card can install', () => {
-        for (const key of ['PYTAK_TLS_CLIENT_CERT', 'PYTAK_TLS_CLIENT_KEY', 'PYTAK_TLS_CLIENT_CAFILE'])
+        for (const key of ['PYTAK_TLS_CLIENT_CERT', 'PYTAK_TLS_CLIENT_KEY', 'PYTAK_TLS_CLIENT_CAFILE'] as const)
             expect(CONF_PARAMS[key]?.type).toBe('path');
     });
 });
 
 describe('CONF_PARAMS validation', () => {
-    const cases: Array<[string, string[], string[]]> = [
+    const cases: Array<[ConfigKey, string[], string[]]> = [
         [
             'COT_URL',
             [
@@ -76,6 +76,7 @@ describe('CONF_PARAMS validation', () => {
         ['PYTAK_TLS_CLIENT_CERT', ['', '/etc/aprscot/tls/client.crt'], ['relative/path.pem', '/etc/has space.pem']],
         ['PYTAK_TLS_CLIENT_KEY', ['', '/etc/aprscot/tls/client.key'], ['client.key']],
         ['PYTAK_TLS_CLIENT_CAFILE', ['', '/etc/aprscot/tls/ca.crt'], ['ca.crt', ' /etc/ca.crt']],
+        ['PYTAK_TLS_CLIENT_PASSWORD', ['', 'spaces and punctuation!'], []],
         ['DEBUG', ['', 'true', 'false', 'TRUE', '0', '1'], ['yes', '2', 'on']],
     ];
 
